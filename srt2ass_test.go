@@ -4,6 +4,8 @@ package srt2ass
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -163,5 +165,72 @@ func TestConvert_FromFile(t *testing.T) {
 
 	if got != expected {
 		t.Errorf("Conversion result from file does not match expected.ass.\nGot:\n%s\nExpected:\n%s", got, expected)
+	}
+}
+
+func TestConvert_WithBOM(t *testing.T) {
+	sampleSrt, err := os.ReadFile("testdata/sample_with_bom.srt")
+	if err != nil {
+		t.Fatalf("Failed to read sample_with_bom.srt: %v", err)
+	}
+
+	expectedAss, err := os.ReadFile("testdata/expected.ass")
+	if err != nil {
+		t.Fatalf("Failed to read expected.ass: %v", err)
+	}
+
+	source := bytes.NewReader(sampleSrt)
+	var dest bytes.Buffer
+
+	errors := Convert(source, &dest)
+
+	if len(errors) != 1 {
+		t.Errorf("Expected 1 error from sample_with_bom.srt, got %d", len(errors))
+	}
+
+	got := strings.TrimSpace(dest.String())
+	expected := strings.TrimSpace(string(expectedAss))
+
+	if got != expected {
+		t.Errorf("Conversion result from bom file does not match expected.ass.\nGot:\n%s\nExpected:\n%s", got, expected)
+	}
+}
+
+func TestConvertFromProducer(t *testing.T) {
+	producer := func(writer io.Writer) error {
+		srtContent := `1
+00:00:01,000 --> 00:00:02,000
+Hello from producer.
+
+invalid
+block
+
+2
+00:00:03,000 --> 00:00:04,000
+Bye from producer.
+`
+		_, err := io.WriteString(writer, srtContent)
+		if err != nil {
+			return fmt.Errorf("producer failed: %w", err)
+		}
+		return nil
+	}
+
+	var dest bytes.Buffer
+	parseErrors, producerError := ConvertFromProducer(producer, &dest)
+
+	if producerError != nil {
+		t.Errorf("Expected no producer error, got: %v", producerError)
+	}
+
+	if len(parseErrors) != 1 {
+		t.Errorf("Expected 1 parse error, got %d", len(parseErrors))
+	}
+
+	expectedDialogue := `Dialogue: 0,0:00:01.00,0:00:02.00,Main,,0,0,0,,Hello from producer.
+Dialogue: 0,0:00:03.00,0:00:04.00,Main,,0,0,0,,Bye from producer.
+`
+	if !strings.HasSuffix(strings.TrimSpace(dest.String()), strings.TrimSpace(expectedDialogue)) {
+		t.Errorf("Generated ASS dialogue does not match expected.\nExpected suffix:\n%s\nGot:\n%s", expectedDialogue, dest.String())
 	}
 }

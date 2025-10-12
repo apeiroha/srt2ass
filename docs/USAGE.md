@@ -73,3 +73,76 @@ func main() {
 尽管当前版本的 `Convert` 函数是单线程顺序执行的, 但其基于 `io.Reader` 和 `io.Writer` 的接口设计为未来的并发优化预留了可能性. 例如, 可以实现一个包装器, 它在内部使用 goroutines 来并行化解析和转换步骤, 同时仍然向调用者暴露相同的简单接口.
 
 目前, 简单的顺序执行模型对于大多数用例来说已经足够高效, 并且保证了输出的顺序与输入一致.
+
+## 从数据生产者进行转换
+
+在某些高级用例中, SRT数据可能不是来自一个现成的 `io.Reader` (如文件), 而是由另一个函数动态生成的. 为了简化这种情况, `srt2ass` 提供了 `ConvertFromProducer` 辅助函数.
+
+### `SRTProducer` 类型
+
+首先, 定义了生产者函数的类型:
+```go
+type SRTProducer func(writer io.Writer) error
+```
+任何符合此签名的函数都可以作为数据生产者. 它接收一个 `io.Writer`, 并应将其生成的SRT数据写入其中. 如果在生成过程中出错, 它应该返回一个 `error`.
+
+### `ConvertFromProducer` 函数
+
+该函数将你的生产者与转换器连接起来:
+```go
+func ConvertFromProducer(producer SRTProducer, assDest io.Writer) (parseErrors []error, producerError error)
+```
+它在内部处理了 `io.Pipe` 和 goroutine, 你无需关心这些细节.
+
+### 使用示例
+
+假设你有一个函数, 它从某个API获取数据并将其格式化为SRT.
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"log"
+
+	"github.com/apeiroha/srt2ass"
+)
+
+// aFakeApiProducer 模拟一个函数, 它生成SRT数据.
+func aFakeApiProducer(writer io.Writer) error {
+	// 在真实场景中, 这里可能是复杂的逻辑, 如网络请求.
+	srtData := `1
+00:00:05,000 --> 00:00:07,000
+这是由生产者动态生成的数据.
+`
+	_, err := io.WriteString(writer, srtData)
+	if err != nil {
+		// 如果写入管道时出错, 返回错误.
+		return fmt.Errorf("写入时出错: %w", err)
+	}
+	return nil // 表示成功
+}
+
+func main() {
+	var assOutput bytes.Buffer // 将转换后的ASS结果写入内存中的缓冲区
+
+	parseErrors, producerError := srt2ass.ConvertFromProducer(aFakeApiProducer, &assOutput)
+
+	if producerError != nil {
+		log.Fatalf("数据生产者本身失败了: %v", producerError)
+	}
+
+	if len(parseErrors) > 0 {
+		log.Println("在解析生产者数据时遇到以下问题:")
+		for _, e := range parseErrors {
+			log.Printf(" - %v", e)
+		}
+	}
+
+	fmt.Println("转换成功!")
+	fmt.Println(assOutput.String())
+}
+```
+这个函数对于将 `srt2ass` 集成到更复杂的处理流水线中非常有用.

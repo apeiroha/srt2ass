@@ -4,6 +4,7 @@ package srt2ass
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"strconv"
@@ -30,6 +31,9 @@ Style: Sub,MiSans,32.00,&H00C0C0C0,&H000000FF,&H00000000,&H00000000,0,0,0,0,100.
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `
 )
+
+// utf8BOM 是UTF-8文件的字节顺序标记.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // srtBlock 代表一个SRT文件中的单个字幕块.
 // 这是一个内部类型, 不对外导出.
@@ -117,6 +121,8 @@ const (
 // 此函数是健壮的, 当遇到格式错误的SRT块时, 它会跳过该块, 记录一个描述性错误,
 // 然后继续处理文件的其余部分. 所有遇到的非致命性错误将在处理结束时以 []error 的形式一次性返回.
 //
+// 该函数会自动检测并跳过SRT源开头的UTF-8 BOM.
+//
 // 参数:
 //   srtSource: 一个提供SRT数据的 io.Reader (例如文件或网络连接).
 //   assDest: 一个用于写入生成的ASS数据的 io.Writer.
@@ -129,8 +135,15 @@ func Convert(srtSource io.Reader, assDest io.Writer) []error {
 		return []error{fmt.Errorf("failed to write ass header: %w", err)}
 	}
 
+	// 使用bufio.Reader来检测和跳过BOM
+	br := bufio.NewReader(srtSource)
+	bom, err := br.Peek(3)
+	if err == nil && bytes.Equal(bom, utf8BOM) {
+		_, _ = br.Discard(3)
+	}
+
 	var errors []error
-	scanner := bufio.NewScanner(srtSource)
+	scanner := bufio.NewScanner(br)
 	lineNum := 0
 	var currentBlock *srtBlock
 	var textLines []string
@@ -209,4 +222,33 @@ func Convert(srtSource io.Reader, assDest io.Writer) []error {
 	}
 
 	return errors
+}
+
+// SRTProducer 定义了一个函数类型, 该函数接收一个 io.Writer 并向其写入SRT格式的数据.
+// 这是 `ConvertFromProducer` 函数所期望的 "数据生产者" 的签名.
+type SRTProducer func(writer io.Writer) error
+
+// ConvertFromProducer 是一个辅助函数, 用于连接一个SRT数据生产者和一个ASS数据消费者.
+// 它简化了在内存中直接进行流式转换的并发模式.
+//
+// 参数:
+//   producer: 一个 `SRTProducer` 函数, 它负责生成SRT数据.
+//   assDest: 一个 `io.Writer`, 用于写入生成的ASS数据.
+//
+// 返回:
+//   parseErrors: 一个包含所有SRT解析错误的切片.
+//   producerError: 你的 `producer` 函数在执行过程中返回的任何错误.
+func ConvertFromProducer(producer SRTProducer, assDest io.Writer) (parseErrors []error, producerError error) {
+	pr, pw := io.Pipe()
+
+	errChan := make(chan error, 1)
+	go func() {
+		defer pw.Close()
+		errChan <- producer(pw)
+	}()
+
+	parseErrors = Convert(pr, assDest)
+	producerError = <-errChan
+
+	return parseErrors, producerError
 }
